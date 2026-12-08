@@ -104,6 +104,7 @@ async function saveDigest(ch,r){const id=keyOf(ch.title);const ref=chatsCol().do
   await ref.set(doc,{merge:true});return keepNewer}
 
 function watchData(){stopAll();
+  setTimeout(consumeShared,0);
   unsubs.push(chatsCol().onSnapshot(s=>{S.contacts=s.docs.map(d=>Object.assign({id:d.id},d.data()));render()},e=>{S.dataErr=errMsg(e);render()}));
   if(!S.isAdmin)unsubs.push(FB.fs.doc("lineMembers/"+S.user.uid).onSnapshot(d=>{if(!(d.exists&&d.data().active===true)&&S.mode==="app")checkAccess(S.user)},()=>{}));
   if(S.isAdmin){
@@ -194,7 +195,7 @@ function vUpload(){return `<div class="card">
     ${S.files.length?`<button class="btn a" data-act="runAll"${S.busy?" disabled":""}>✨ 全部整理</button><button class="btn ghost" data-act="clear">清空</button>`:""}</div>
   <details style="margin-top:12px"><summary class="hint">怎麼匯出 LINE 聊天紀錄？</summary><div style="font-size:14px;line-height:1.8;margin-top:6px">
     <b>電腦版 LINE：</b>打開聊天室 → 右上角「≡」→「儲存聊天」→ 存成 .txt<br>
-    <b>手機 LINE：</b>打開聊天室 → 右上角「≡」→「設定」→「傳送聊天記錄」→ 存到檔案或寄給自己，再到這裡選取<br>一位客戶一個檔案，可以一次選很多個。</div></details>
+    <b>手機 LINE：</b>打開聊天室 → 右上角「≡」→「設定」→「傳送聊天記錄」→ 存到檔案或寄給自己，再到這裡選取<br>一位客戶一個檔案，可以一次選很多個。<br><b>📱 Android 最快：</b>用手機 Chrome 開本站 → 右上角「⋮」→「安裝應用程式」（或「加到主畫面」）。之後在 LINE 聊天室按「≡」→「設定」→「傳送聊天記錄」，分享對象選「LINE整理」，就會自動收檔並整理。</div></details>
   <div class="hint" style="margin-top:10px">🔒 聊天紀錄只在這台裝置讀取，送給 Gemini 整理後只把<b>摘要和待辦</b>存到你的雲端帳號，原始對話不會保存。整理完會自動存檔。</div></div>
   ${S.files.map(vFile).join("")}`}
 
@@ -229,6 +230,14 @@ async function loadFiles(fl){let bad=0;
 async function run(f){if(!f||f.busy)return;f.busy=true;f.err="";f.saved=false;render();
   try{f.res=await analyze(f.ch);f.older=await saveDigest(f.ch,f.res);f.saved=true}catch(e){f.err=errMsg(e)}
   f.busy=false;render()}
+/* 手機分享進來的聊天紀錄：登入且有權限後，自動載入並整理 */
+let sharedDone=false;
+async function consumeShared(){if(sharedDone||!/[?&]shared=1/.test(location.search)||!("caches" in window))return;sharedDone=true;
+  try{const cache=await caches.open("stark-line-share");const keys=await cache.keys();const files=[];
+    for(const k of keys){const r=await cache.match(k);const name=decodeURIComponent(r.headers.get("x-name")||"line.txt");files.push(new File([await r.blob()],name,{type:"text/plain"}));await cache.delete(k)}
+    history.replaceState(null,"",location.pathname+"#upload");S.tab="upload";
+    if(!files.length){toast("沒有收到聊天紀錄檔，請從 LINE 重新分享一次");render();return}
+    await loadFiles(files);if(S.files.length)runAll()}catch(e){toast("讀取分享的檔案失敗："+(e.message||e))}}
 async function runAll(){if(S.busy)return;S.busy=true;render();for(const f of S.files.slice()){if(!f.res)await run(f)}S.busy=false;render();toast("整理完成，已存到雲端")}
 async function upd(id,data){try{await chatsCol().doc(id).set(data,{merge:true})}catch(e){toast(errMsg(e))}}
 async function setMember(uid,active){const a=S.apps.find(x=>x.uid===uid)||S.members.find(x=>x.uid===uid)||{};
@@ -266,6 +275,7 @@ async function onSubmit(f){const fd=Object.fromEntries(new FormData(f));
 window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);S.tab=["home","upload","admin"].includes(h)?h:"home";render();window.scrollTo(0,0)});
 
 /* ---------- 啟動 ---------- */
+if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(()=>{});
 (function boot(){const h=location.hash.slice(1);if(["home","upload","admin"].includes(h))S.tab=h;
   const cfg=window.STARK_FIREBASE_CONFIG;
   if(!cfg||!window.firebase){S.mode="error";S.fatal="雲端設定沒有載入，請重新整理頁面";render();return}
