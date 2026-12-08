@@ -60,10 +60,12 @@ function guessMe(ch){const names=Object.keys(ch.senders);const last=lsGet("stark
   const nick=String((S.user&&S.user.displayName)||"").trim();if(nick){const f=names.find(n=>n.includes(nick)||nick.includes(n));if(f)return f}
   const pool=names.filter(n=>n!==ch.title);return (pool.length?pool:names).sort((a,b)=>ch.senders[b]-ch.senders[a])[0]||""}
 
+/* 送 Gemini 前先在本機遮掉身分證字號、卡號、帳號這類長數字（手機 10 碼保留） */
+function maskPII(s){return String(s||"").replace(/\b[A-Z][12489]\d{8}\b/gi,"[身分證]").replace(/\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{1,7}\b/g,"[卡號]").replace(/\d{11,}/g,"[長數字]")}
 function sliceChat(ch){const days=+S.days||0;let ms=ch.msgs;
   if(days>0&&ms.length){const from=new Date(pd(ms[ms.length-1].d)||today());from.setDate(from.getDate()-days+1);const f=ds(from);ms=ms.filter(x=>x.d>=f)}
   let txt="",cut=false;const out=[];
-  for(let i=ms.length-1;i>=0;i--){const x=ms[i];const l=`${x.d} ${x.t} ${x.who===ch.me?"【我】":x.who||"（系統）"}：${x.body}`;
+  for(let i=ms.length-1;i>=0;i--){const x=ms[i];const l=`${x.d} ${x.t} ${x.who===ch.me?"【我】":x.who||"（系統）"}：${maskPII(x.body)}`;
     if(txt.length+l.length>120000){cut=true;break}txt=l+"\n"+txt;out.unshift(x)}
   return {ms:out,txt,cut}}
 
@@ -95,7 +97,7 @@ async function saveDigest(ch,r){const id=keyOf(ch.title);const ref=chatsCol().do
   const doneSet=new Set((old.pending||[]).filter(p=>p.done).map(p=>p.task));
   const hist=(old.history||[]).filter(x=>!(x.from===r.from&&x.to===r.to));hist.unshift({from:r.from,to:r.to,summary:r.summary,at:Date.now()});
   const keepNewer=old.lastAt&&old.lastAt>r.lastAt;/* 舊檔案重新整理時，不要蓋掉比較新的狀態 */
-  const doc={title:ch.title,group:!!ch.group,updatedAt:Date.now(),history:hist.slice(0,30),tags:[...new Set([...(old.tags||[]),...r.tags])]};
+  const doc={title:ch.title,group:!!ch.group,updatedAt:Date.now(),history:hist.slice(0,30),tags:[...new Set([...r.tags,...(old.tags||[])])].slice(0,6)};
   if(!keepNewer)Object.assign(doc,{lastAt:r.lastAt,from:r.from,to:r.to,summary:r.summary,needs:r.needs,insurance:r.insurance,unanswered:r.unanswered,waiting:r.waiting,
     pending:r.pending.map(p=>Object.assign({id:rid(),done:doneSet.has(p.task)},p)),
     nextFollow:r.nextFollow||old.nextFollow||"",followNote:r.nextFollow?r.followNote:(old.followNote||"")});
@@ -103,6 +105,7 @@ async function saveDigest(ch,r){const id=keyOf(ch.title);const ref=chatsCol().do
 
 function watchData(){stopAll();
   unsubs.push(chatsCol().onSnapshot(s=>{S.contacts=s.docs.map(d=>Object.assign({id:d.id},d.data()));render()},e=>{S.dataErr=errMsg(e);render()}));
+  if(!S.isAdmin)unsubs.push(FB.fs.doc("lineMembers/"+S.user.uid).onSnapshot(d=>{if(!(d.exists&&d.data().active===true)&&S.mode==="app")checkAccess(S.user)},()=>{}));
   if(S.isAdmin){
     unsubs.push(FB.fs.collection("lineApps").onSnapshot(s=>{S.apps=s.docs.map(d=>Object.assign({uid:d.id},d.data()));render()},()=>{}));
     unsubs.push(FB.fs.collection("lineMembers").onSnapshot(s=>{S.members=s.docs.map(d=>Object.assign({uid:d.id},d.data()));render()},()=>{}));}}
@@ -140,7 +143,7 @@ function vApply(){const a=S.myApp;
 function li(a){return a&&a.length?`<ul class="li">${a.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>`:`<span class="hint">無</span>`}
 function dueCls(c){const f=pd(c.nextFollow);return f&&f<=today()}
 
-function vHome(){const cs=S.contacts.slice();const t=ds(today());
+function vHome(){const cs=S.contacts.slice();
   const isWait=c=>c.waiting||c.unanswered,hasTodo=c=>(c.pending||[]).some(p=>!p.done&&p.owner==="我");
   const n={wait:cs.filter(isWait).length,todo:cs.filter(hasTodo).length,due:cs.filter(dueCls).length};
   let list=cs;if(S.filter==="wait")list=cs.filter(isWait);if(S.filter==="todo")list=cs.filter(hasTodo);if(S.filter==="due")list=cs.filter(dueCls);
@@ -254,10 +257,12 @@ document.addEventListener("change",e=>{const t=e.target;
   if(t.dataset.me!=null){const f=S.files[+t.dataset.me];if(f){f.ch.me=t.value;lsSet("stark-line-me",t.value);f.res=null;f.saved=false;render()}return}
   if(t.dataset.act==="todo"){const c=S.contacts.find(x=>x.id===t.dataset.id);if(!c)return;const pending=(c.pending||[]).map(p=>p.id===t.dataset.pid?Object.assign({},p,{done:t.checked}):p);upd(c.id,{pending})}});
 document.addEventListener("input",e=>{if(e.target.id==="q"){S.q=e.target.value;render()}});
-document.addEventListener("submit",async e=>{const f=e.target;e.preventDefault();const fd=Object.fromEntries(new FormData(f));
+let submitting=false;
+document.addEventListener("submit",async e=>{const f=e.target;e.preventDefault();if(submitting)return;submitting=true;try{await onSubmit(f)}finally{submitting=false}});
+async function onSubmit(f){const fd=Object.fromEntries(new FormData(f));
   if(f.id==="authForm"){S.authErr="";try{if(S.authMode==="reg")await FB.auth.createUserWithEmailAndPassword(fd.email.trim(),fd.pw);else await FB.auth.signInWithEmailAndPassword(fd.email.trim(),fd.pw)}catch(er){S.authErr=AUTH_ERR[er.code]||er.message;render()}return}
   if(f.id==="applyForm"){try{await FB.fs.doc("lineApps/"+S.user.uid).set({email:S.user.email,name:String(fd.name||"").trim().slice(0,40),phone:String(fd.phone||"").trim().slice(0,20),note:String(fd.note||"").trim().slice(0,80),status:"pending",createdAt:new Date().toISOString()});toast("已送出申請")}catch(er){toast(errMsg(er))}return}
-  if(f.dataset.form==="follow"){await upd(f.dataset.id,{nextFollow:isDate(fd.nf)?fd.nf:"",followNote:String(fd.fn||"").slice(0,60)});toast("已儲存")}});
+  if(f.dataset.form==="follow"){await upd(f.dataset.id,{nextFollow:isDate(fd.nf)?fd.nf:"",followNote:String(fd.fn||"").slice(0,60)});toast("已儲存")}}
 window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);S.tab=["home","upload","admin"].includes(h)?h:"home";render();window.scrollTo(0,0)});
 
 /* ---------- 啟動 ---------- */
